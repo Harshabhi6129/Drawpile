@@ -9,6 +9,10 @@ extern "C" {
 #include "libclient/canvas/acl.h"
 #include "libclient/drawdance/canvasstate.h"
 #include "libclient/tools/tool.h"
+#include "desktop/docks/learndock.h"
+
+#include "libclient/lesson/LessonLoader.h"
+#include "libclient/lesson/GhostPlaybackController.h"  // gt::GhostPlaybackController
 #include <QByteArray>
 #include <QDeadlineTimer>
 #include <QElapsedTimer>
@@ -20,6 +24,11 @@ extern "C" {
 #include <QUrl>
 #include <QVariantMap>
 #include <functional>
+#include <QTimer>
+
+
+
+
 
 class ActionBuilder;
 class Document;
@@ -30,7 +39,7 @@ class QShortcutEvent;
 class QSplitter;
 class QTemporaryFile;
 class QToolButton;
-
+class LearnDock;
 namespace widgets {
 class CanvasFrame;
 class DualColorButton;
@@ -54,6 +63,7 @@ class Navigator;
 class OnionSkinsDock;
 class ReferenceDock;
 class Timeline;
+class LearnDock;
 }
 
 namespace dialogs {
@@ -207,7 +217,7 @@ private slots:
 	void toggleRecording();
 	void toggleProfile();
 	void toggleTabletEventLog();
-
+	void openLessonFolder();
 	void exportTemplate();
 	void updateFlipbookState();
 
@@ -315,6 +325,11 @@ protected:
 	bool event(QEvent *event) override;
 
 private:
+		// --- Ghost Trace Tutor members ---
+		docks::LearnDock* m_learnDock = nullptr;
+		gt::GhostPlaybackController* m_ghost = nullptr;
+		QTimer* m_ghostTimer = nullptr;
+
 	static constexpr int DESKTOP_MODE_MIN_WIDTH = 1200;
 	static constexpr int DESKTOP_MODE_MIN_HEIGHT = 700;
 	enum class ReplacementCriterion {

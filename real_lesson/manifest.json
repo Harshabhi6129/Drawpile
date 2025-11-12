@@ -1,0 +1,22 @@
+{
+  "title": "Real Drawing Lesson",
+  "description": "Learn by tracing real drawing strokes",
+  "version": "1.0",
+  "durationMs": 30000,
+  "strokes": [
+    {
+      "id": 1,
+      "tool": "brush",
+      "color": "#FF0000",
+      "size": 5,
+      "description": "First stroke - follow along"
+    },
+    {
+      "id": 2,
+      "tool": "brush",
+      "color": "#00FF00", 
+      "size": 3,
+      "description": "Second stroke - trace carefully"
+    }
+  ]
+}

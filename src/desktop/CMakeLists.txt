@@ -463,7 +463,11 @@ target_sources(drawpile PRIVATE
 	widgets/viewstatusbar.h
 	widgets/zoomslider.cpp
 	widgets/zoomslider.h
+	docks/learndock.h
+    docks/learndock.cpp
+
 )
+
 
 target_link_libraries(drawpile PRIVATE
 	cmake-config

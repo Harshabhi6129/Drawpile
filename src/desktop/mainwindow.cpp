@@ -1,6 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "desktop/mainwindow.h"
 #include "cmake-config/config.h"
+#include "docks/learndock.h"
+#include "libclient/lesson/LessonLoader.h"
+#include "libclient/lesson/LessonManifest.h"
+
+#include <QFileDialog>
+#include <QMessageBox>
+#include "libclient/lesson/GhostPlaybackController.h"
+#include <QTimer>
+
 #include "desktop/chat/chatbox.h"
 #include "desktop/dialogs/abusereport.h"
 #include "desktop/dialogs/animationexportdialog.h"
@@ -178,6 +187,7 @@ MainWindow::MainWindow(bool restoreWindowPosition, bool singleSession)
 	  m_dumpPlaybackDialog(nullptr),
 	  m_sessionSettings(nullptr),
 	  m_serverLogDialog(nullptr),
+	  
 #ifndef __EMSCRIPTEN__
 	  m_recentMenu(nullptr),
 #endif
@@ -299,6 +309,86 @@ MainWindow::MainWindow(bool restoreWindowPosition, bool singleSession)
 	// Create docks
 	createDocks();
 	resetDefaultDocks();
+// --- Ghost Trace Tutor: init controller and dock ---
+if (!m_learnDock)
+    m_learnDock = new docks::LearnDock(this);
+
+if (!m_ghost)
+    m_ghost = new gt::GhostPlaybackController(this);
+
+if (!m_ghostTimer) {
+    m_ghostTimer = new QTimer(this);
+    m_ghostTimer->setInterval(33); // ~30 FPS
+    connect(m_ghostTimer, &QTimer::timeout, this, [this] {
+        m_ghost->tick(m_ghostTimer->interval());
+    });
+}
+
+// Set paint engine for ghost controller
+if (m_doc && m_doc->canvas()) {
+    m_ghost->setPaintEngine(m_doc->canvas()->paintEngine());
+}
+
+// Learn dock -> controller connections
+connect(m_learnDock, &docks::LearnDock::playRequested,  this, [this]{
+    m_ghost->play(); m_ghostTimer->start();
+});
+connect(m_learnDock, &docks::LearnDock::pauseRequested, this, [this]{
+    m_ghost->pause(); m_ghostTimer->stop();
+});
+connect(m_learnDock, &docks::LearnDock::seekRequested,  this, [this](qint64 ms){
+    m_ghost->setPositionMs(ms);
+});
+connect(m_learnDock, &docks::LearnDock::opacityChanged, this, [this](int p){
+    m_ghost->setOpacity(p);
+});
+connect(m_learnDock, &docks::LearnDock::nextStrokeRequested, this, [this]{
+    m_ghost->nextStroke();
+});
+connect(m_learnDock, &docks::LearnDock::previousStrokeRequested, this, [this]{
+    m_ghost->previousStroke();
+});
+connect(m_learnDock, &docks::LearnDock::interactiveModeChanged, this, [this](bool interactive){
+    m_ghost->setInteractiveMode(interactive);
+});
+connect(m_learnDock, &docks::LearnDock::userStrokeCompleted, this, [this]{
+    m_ghost->userStrokeCompleted();
+});
+
+// controller -> Learn dock connections
+connect(m_ghost, &gt::GhostPlaybackController::positionChanged,
+        m_learnDock, &docks::LearnDock::setPositionMs);
+connect(m_ghost, &gt::GhostPlaybackController::opacityChanged,
+        m_learnDock, &docks::LearnDock::setOpacity);
+connect(m_ghost, &gt::GhostPlaybackController::strokeChanged,
+        this, [this](int strokeIndex){
+            if (m_learnDock) {
+                m_learnDock->setStrokeProgress(strokeIndex, m_ghost->totalStrokes());
+            }
+        });
+connect(m_ghost, &gt::GhostPlaybackController::waitingForUserChanged,
+        m_learnDock, &docks::LearnDock::setWaitingForUser);
+connect(m_ghost, &gt::GhostPlaybackController::strokeReadyForTracing,
+        this, [this](int strokeIndex){
+            if (m_learnDock) {
+                m_learnDock->setStatusText(tr("Ready to trace stroke %1").arg(strokeIndex + 1));
+            }
+        });
+connect(m_ghost, &gt::GhostPlaybackController::lessonCompleted,
+        this, [this](){
+            if (m_learnDock) {
+                m_learnDock->setStatusText(tr("🎉 Lesson completed! Great work!"));
+            }
+            QMessageBox::information(this, tr("Lesson Complete"), 
+                tr("Congratulations! You've completed the entire lesson.\n\n"
+                   "You've successfully traced all %1 strokes and learned the artist's technique!")
+                .arg(m_ghost->totalStrokes()));
+        });
+connect(m_ghost, &gt::GhostPlaybackController::progressSaved,
+        this, [this](){
+            // Optional: Show brief progress saved indicator
+        });
+
 
 	// Crete persistent dialogs
 	m_sessionSettings = new dialogs::SessionSettingsDialog(m_doc, this);
@@ -558,6 +648,18 @@ MainWindow::MainWindow(bool restoreWindowPosition, bool singleSession)
 
 	// Actually paint the window
 	reenableUpdates();
+
+// --- Ghost Trace Tutor: Learn menu ---
+{ // Learn menu
+    QMenu* learnMenu = menuBar()->addMenu(tr("Learn"));
+    QAction* actOpenLesson = learnMenu->addAction(tr("Open Lesson Folder…"));
+    actOpenLesson->setObjectName(QStringLiteral("openlessonfolder"));
+    connect(actOpenLesson, &QAction::triggered, this, &MainWindow::openLessonFolder);
+}
+
+// --- end Ghost Trace Tutor ---
+
+
 
 #ifdef Q_OS_MACOS
 	MacMenu::instance()->addWindow(this);
@@ -970,6 +1072,75 @@ void MainWindow::addRecentFile(const QString &file)
 	}
 #endif
 }
+
+void MainWindow::openLessonFolder()
+{
+    const QString folder = QFileDialog::getExistingDirectory(
+        this, tr("Select folder with manifest.json + recording.dprec"));
+    if (folder.isEmpty())
+        return;
+
+    QDir dir(folder);
+    const QString manifestPath = dir.filePath(QStringLiteral("manifest.json"));
+    const QString dprecPath    = dir.filePath(QStringLiteral("recording.dprec"));
+
+    if (!QFileInfo::exists(manifestPath)) {
+        QMessageBox::warning(this, tr("Lesson"),
+            tr("manifest.json not found in %1").arg(QDir::toNativeSeparators(folder)));
+        return;
+    }
+    if (!QFileInfo::exists(dprecPath)) {
+        QMessageBox::warning(this, tr("Lesson"),
+            tr("recording.dprec not found in %1").arg(QDir::toNativeSeparators(folder)));
+        return;
+    }
+
+    QString err;
+    gt::LessonLoader loader(folder);
+    if (!loader.open(&err)) {
+        QMessageBox::warning(this, tr("Lesson"), err);
+        return;
+    }
+
+    auto man = loader.manifest(&err);
+    if (!man) {
+        QMessageBox::warning(this, tr("Lesson"), err);
+        return;
+    }
+
+    // after manifest is successfully loaded and you have `dir` and `man`
+    if (m_learnDock) {
+        m_learnDock->setStatusText(tr("Loaded: %1 • %2 ms")
+            .arg(man->title()).arg(man->durationMs()));
+        m_learnDock->setDurationMs(man->durationMs());
+        m_learnDock->setPositionMs(0);
+        m_learnDock->setOpacity(50);
+        m_learnDock->show();
+        m_learnDock->raise();
+    }
+
+    // tell the controller
+    QString err2;
+    if (!m_ghost) m_ghost = new gt::GhostPlaybackController(this);
+    
+    // Set paint engine for playback
+    if (m_doc && m_doc->canvas()) {
+        m_ghost->setPaintEngine(m_doc->canvas()->paintEngine());
+    }
+    
+    m_ghost->setDurationMs(man->durationMs());
+    if (!m_ghost->openLessonDir(folder, &err2)) {
+        QMessageBox::warning(this, tr("Lesson"), err2);
+    }
+
+    // Reset any previous lesson state
+    // (Ghost overlay will be handled by the controller internally)
+}
+
+
+
+
+
 
 /**
  * Set window title according to currently open file and session
@@ -7240,66 +7411,81 @@ void MainWindow::keepCanvasPosition(const std::function<void()> &block)
 
 void MainWindow::createDocks()
 {
-	Q_ASSERT(m_doc);
-	Q_ASSERT(m_canvasView);
+    Q_ASSERT(m_doc);
+    Q_ASSERT(m_canvasView);
 
-	setDockNestingEnabled(true);
+    setDockNestingEnabled(true);
 
-	// Create tool settings
-	m_dockToolSettings = new docks::ToolSettings(m_doc->toolCtrl(), this);
-	m_dockToolSettings->setObjectName("ToolSettings");
-	m_dockToolSettings->setAllowedAreas(Qt::AllDockWidgetAreas);
+    // Create tool settings
+    m_dockToolSettings = new docks::ToolSettings(m_doc->toolCtrl(), this);
+    m_dockToolSettings->setObjectName("ToolSettings");
+    m_dockToolSettings->setAllowedAreas(Qt::AllDockWidgetAreas);
 
-	// Create brush palette
-	m_dockBrushPalette = new docks::BrushPalette(this);
-	m_dockBrushPalette->setObjectName("BrushPalette");
-	m_dockBrushPalette->setAllowedAreas(Qt::AllDockWidgetAreas);
+    // Create brush palette
+    m_dockBrushPalette = new docks::BrushPalette(this);
+    m_dockBrushPalette->setObjectName("BrushPalette");
+    m_dockBrushPalette->setAllowedAreas(Qt::AllDockWidgetAreas);
+    m_dockBrushPalette->connectBrushSettings(m_dockToolSettings->brushSettings());
 
-	m_dockBrushPalette->connectBrushSettings(
-		m_dockToolSettings->brushSettings());
+    // Color docks
+    m_dockColorSpinner = new docks::ColorSpinnerDock(this);
+    m_dockColorSpinner->setObjectName("colorspinnerdock");
+    m_dockColorSpinner->setAllowedAreas(Qt::AllDockWidgetAreas);
 
-	// Create color docks
-	//: "Wheel" refers to the color wheel.
-	m_dockColorSpinner = new docks::ColorSpinnerDock(this);
-	m_dockColorSpinner->setObjectName("colorspinnerdock");
-	m_dockColorSpinner->setAllowedAreas(Qt::AllDockWidgetAreas);
+    m_dockColorPalette = new docks::ColorPaletteDock(this);
+    m_dockColorPalette->setObjectName("colorpalettedock");
+    m_dockColorPalette->setAllowedAreas(Qt::AllDockWidgetAreas);
 
-	m_dockColorPalette = new docks::ColorPaletteDock(this);
-	m_dockColorPalette->setObjectName("colorpalettedock");
-	m_dockColorPalette->setAllowedAreas(Qt::AllDockWidgetAreas);
+    m_dockColorSliders = new docks::ColorSliderDock(this);
+    m_dockColorSliders->setObjectName("colorsliderdock");
+    m_dockColorSliders->setAllowedAreas(Qt::AllDockWidgetAreas);
 
-	m_dockColorSliders = new docks::ColorSliderDock(this);
-	m_dockColorSliders->setObjectName("colorsliderdock");
-	m_dockColorSliders->setAllowedAreas(Qt::AllDockWidgetAreas);
+    m_dockColorCircle = new docks::ColorCircleDock(this);
+    m_dockColorCircle->setObjectName("colorcircledock");
+    m_dockColorCircle->setAllowedAreas(Qt::AllDockWidgetAreas);
 
-	m_dockColorCircle = new docks::ColorCircleDock(this);
-	m_dockColorCircle->setObjectName("colorcircledock");
-	m_dockColorCircle->setAllowedAreas(Qt::AllDockWidgetAreas);
+    // Layers
+    m_dockLayers = new docks::LayerList(this);
+    m_dockLayers->setObjectName("LayerList");
+    m_dockLayers->setAllowedAreas(Qt::AllDockWidgetAreas);
 
-	// Create layer list
-	m_dockLayers = new docks::LayerList(this);
-	m_dockLayers->setObjectName("LayerList");
-	m_dockLayers->setAllowedAreas(Qt::AllDockWidgetAreas);
+    // Navigator
+    m_dockNavigator = new docks::Navigator(this);
+    m_dockNavigator->setObjectName("navigatordock");
+    m_dockNavigator->setAllowedAreas(Qt::AllDockWidgetAreas);
 
-	// Create navigator
-	m_dockNavigator = new docks::Navigator(this);
-	m_dockNavigator->setObjectName("navigatordock");
-	m_dockNavigator->setAllowedAreas(Qt::AllDockWidgetAreas);
+    // Timeline
+    m_dockTimeline = new docks::Timeline(this);
+    m_dockTimeline->setObjectName("Timeline");
+    m_dockTimeline->setAllowedAreas(Qt::AllDockWidgetAreas);
 
-	// Create timeline
-	m_dockTimeline = new docks::Timeline(this);
-	m_dockTimeline->setObjectName("Timeline");
-	m_dockTimeline->setAllowedAreas(Qt::AllDockWidgetAreas);
+    // Onion skins
+    m_dockOnionSkins = new docks::OnionSkinsDock(this);
+    m_dockOnionSkins->setObjectName("onionskins");
+    m_dockOnionSkins->setAllowedAreas(Qt::AllDockWidgetAreas);
 
-	// Create onion skin settings
-	m_dockOnionSkins = new docks::OnionSkinsDock(this);
-	m_dockOnionSkins->setObjectName("onionskins");
-	m_dockOnionSkins->setAllowedAreas(Qt::AllDockWidgetAreas);
+    // Reference
+    m_dockReference = new docks::ReferenceDock(this);
+    m_dockReference->setObjectName("referencedock");
+    m_dockReference->setAllowedAreas(Qt::AllDockWidgetAreas);
 
-	m_dockReference = new docks::ReferenceDock(this);
-	m_dockReference->setObjectName("referencedock");
-	m_dockReference->setAllowedAreas(Qt::AllDockWidgetAreas);
+   
+    // --- Learn Dock ---
+    m_learnDock = new docks::LearnDock(this);
+    m_learnDock->setObjectName(QStringLiteral("LearnDock"));
+    m_learnDock->setAllowedAreas(Qt::AllDockWidgetAreas);
+    addDockWidget(Qt::RightDockWidgetArea, m_learnDock);
+    
+    // ensure it opens with enough room
+    m_learnDock->setMinimumHeight(200);
+    m_learnDock->resize(m_learnDock->width(), 240);
+    
+    m_learnDock->hide(); // hidden by default; user can toggle from menu
+    // --- end Learn dock ---
+
 }
+
+
 
 void MainWindow::resetDefaultDocks()
 {

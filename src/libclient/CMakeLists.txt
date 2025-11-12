@@ -290,6 +290,24 @@ else()
 	)
 endif()
 
+# --- Ghost Trace Tutor: lesson subsystem ---
+set(GT_LESSON_SOURCES
+    lesson/LessonTypes.h
+    lesson/LessonManifest.h
+    lesson/LessonManifest.cpp
+    lesson/LessonLoader.h
+    lesson/LessonLoader.cpp
+    lesson/GhostPlaybackController.h
+    lesson/GhostPlaybackController.cpp
+    lesson/UserDrawingDetector.h
+    lesson/UserDrawingDetector.cpp
+    lesson/ToolSynchronizer.h
+    lesson/ToolSynchronizer.cpp
+)
+
+target_sources(dpclient PRIVATE ${GT_LESSON_SOURCES})
+
+
 target_link_libraries(dpclient
 	PRIVATE
 		cmake-config
